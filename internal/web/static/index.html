@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<title>Agent Trace — 多端对话耗时与提效诊断看板</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1c222b;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --llm: #3b82f6;
+    --tool: #10b981;
+    --wait: #a855f7;
+    --appr: #f59e0b;
+    --other: #64748b;
+    --err: #ef4444;
+    --gemini: #60a5fa;
+    --claude: #f59e0b;
+    --codex: #34d399;
+    --radius: 10px;
+  }
+  [data-theme="light"] {
+    --bg: #f6f8fa;
+    --panel: #ffffff;
+    --panel-2: #f1f5f9;
+    --border: #d0d7de;
+    --text: #1f2328;
+    --muted: #656d76;
+    --accent: #0969da;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 16px;
+    display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: auto;
+  }
+  header > * { flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 7px; margin-right: 2px; white-space: nowrap; }
+  .brand-icon { width: 22px; height: 22px; border-radius: 6px; display: block; flex-shrink: 0; }
+  .pill-group { display: inline-flex; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; white-space: nowrap; }
+  .pill {
+    border: none; background: transparent; color: var(--muted); cursor: pointer;
+    padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 500; white-space: nowrap;
+  }
+  .pill.active { background: var(--accent); color: #fff; }
+  select, input[type="text"], button.btn {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 4px 8px; font-size: 12px; outline: none; white-space: nowrap;
+  }
+  #repoSelect { max-width: 165px; text-overflow: ellipsis; }
+  #searchInput { width: 150px; min-width: 110px; flex-shrink: 1; }
+  button.btn { cursor: pointer; }
+  button.btn:hover { border-color: var(--accent); }
+  .spacer { flex: 1 1 0; min-width: 4px; }
+  .container { max-width: 1640px; margin: 0 auto; padding: 16px 20px 44px; }
+
+  /* KPI Grid */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
+  }
+  .card-title { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .kpi-val { font-size: 23px; font-weight: 700; letter-spacing: -0.5px; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+  /* Stacked Bar */
+  .stack-bar { height: 8px; border-radius: 99px; overflow: hidden; display: flex; background: var(--panel-2); margin-top: 8px; }
+  .seg-llm { background: var(--llm); }
+  .seg-tool { background: var(--tool); }
+  .seg-wait { background: var(--wait); }
+  .seg-appr { background: var(--appr); }
+  .seg-other { background: var(--other); }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  /* Action Tips & Insights */
+  .tips-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .tip-card {
+    background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    border-radius: 9px; padding: 12px 14px;
+  }
+  .tip-card.P0 { border-left-color: var(--err); }
+  .tip-card.P1 { border-left-color: var(--appr); }
+  .tip-card.P2 { border-left-color: var(--accent); }
+  .tip-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .tip-prio { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px; }
+  .tip-card.P0 .tip-prio { background: rgba(239,68,68,0.18); color: var(--err); }
+  .tip-card.P1 .tip-prio { background: rgba(245,158,11,0.18); color: var(--appr); }
+  .tip-card.P2 .tip-prio { background: rgba(88,166,255,0.18); color: var(--accent); }
+  .tip-save { font-size: 11px; font-weight: 700; color: var(--tool); }
+  .tip-evidence { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .tip-action { font-size: 12px; color: var(--text); }
+
+  .verdict-box {
+    background: rgba(88,166,255,0.1); border: 1px solid rgba(88,166,255,0.35);
+    border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px;
+  }
+  .verdict-box strong { color: var(--accent); margin-right: 6px; }
+
+  .insights-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .insight-card {
+    background: var(--panel-2); border: 1px solid var(--border); border-left-width: 3px;
+    border-radius: 8px; padding: 9px 12px;
+  }
+  .insight-card.warn { border-left-color: var(--appr); }
+  .insight-card.tip  { border-left-color: var(--accent); }
+  .insight-card.info { border-left-color: var(--wait); }
+  .insight-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; margin-bottom: 3px; }
+  .insight-tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; font-weight: 700; text-transform: uppercase; }
+  .insight-card.warn .insight-tag { background: rgba(245,158,11,0.16); color: var(--appr); }
+  .insight-card.tip  .insight-tag { background: rgba(88,166,255,0.16); color: var(--accent); }
+  .insight-card.info .insight-tag { background: rgba(168,85,247,0.16); color: var(--wait); }
+  .insight-detail { font-size: 12px; color: var(--muted); }
+
+  /* Stage Breakdown Bar */
+  .stage-row { display: grid; grid-template-columns: 126px 1fr 145px; gap: 10px; align-items: center; margin-bottom: 8px; font-size: 12px; }
+  .stage-track { height: 14px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+  .stage-fill { height: 100%; border-radius: 4px; }
+
+  /* Tabs */
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .tab {
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    padding: 6px 14px; border-radius: 7px; cursor: pointer; font-size: 13px; font-weight: 600;
+  }
+  .tab.active { background: var(--panel); border-color: var(--border); color: var(--text); }
+
+  /* Tables & Panels */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .agent-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid rgba(128,128,128,0.12); vertical-align: middle; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover { background: var(--panel-2); }
+  tr.selected { background: rgba(88, 166, 255, 0.14); }
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 99px; font-size: 11px; font-weight: 600;
+    border: 1px solid currentColor;
+  }
+  .badge-gemini { color: var(--gemini); background: rgba(96,165,250,0.1); }
+  .badge-claude { color: var(--claude); background: rgba(245,158,11,0.1); }
+  .badge-codex  { color: var(--codex);  background: rgba(52,211,153,0.1); }
+  .badge-repo { color: var(--text); background: var(--panel-2); border-color: var(--border); font-weight: 500; }
+  .badge-src  { color: var(--muted); background: var(--panel-2); border-color: var(--border); font-size: 10px; }
+  .badge-wait { color: var(--wait); background: rgba(168,85,247,0.12); font-size: 10px; }
+  .badge-exec { color: var(--tool); background: rgba(16,185,129,0.10); font-size: 10px; }
+  .badge-skill { color: #ec4899; background: rgba(236,72,153,0.12); font-size: 10px; }
+  .badge-auto { color: var(--muted); background: rgba(100,116,139,0.15); border-color: var(--border); font-size: 10px; }
+  .link-btn {
+    background: none; border: 1px solid var(--border); color: var(--accent); cursor: pointer;
+    border-radius: 5px; padding: 1px 6px; font-size: 11px;
+  }
+  .link-btn:hover { border-color: var(--accent); background: rgba(88,166,255,0.12); }
+
+  /* Waterfall Workspace */
+  .wf-layout { display: grid; grid-template-columns: 390px 1fr; gap: 14px; align-items: start; }
+  .session-list { max-height: calc(100vh - 220px); overflow-y: auto; }
+  .session-item {
+    padding: 10px 12px; border-bottom: 1px solid rgba(128,128,128,0.12); cursor: pointer; transition: background 0.12s;
+  }
+  .session-item:hover { background: var(--panel-2); }
+  .session-item.active { background: rgba(88,166,255,0.14); border-left: 3px solid var(--accent); padding-left: 9px; }
+  .session-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .session-prompt { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+  .session-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+
+  .turn-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .turn-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+  .wf-row {
+    display: grid; grid-template-columns: 230px 1fr 185px; gap: 10px; align-items: center;
+    padding: 4px 0; border-bottom: 1px dashed rgba(128,128,128,0.12); font-size: 12px;
+  }
+  .wf-row:last-child { border-bottom: none; }
+  .wf-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wf-track { position: relative; height: 18px; background: rgba(128,128,128,0.08); border-radius: 4px; overflow: hidden; }
+  .wf-bar {
+    position: absolute; top: 2px; height: 14px; border-radius: 3px; min-width: 3px;
+  }
+  .wf-bar.llm  { background: var(--llm); }
+  .wf-bar.tool { background: var(--tool); }
+  .wf-bar.wait { background: var(--wait); }
+  .wf-bar.appr { background: var(--appr); }
+  .wf-bar.err  { background: var(--err); }
+  .wf-meta { text-align: right; color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .arg-preview { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .empty { text-align: center; color: var(--muted); padding: 36px 20px; }
+
+  /* Instant Tooltip & Metric Glossary Modal */
+  .help-q {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px; border-radius: 50%; margin-left: 4px;
+    border: 1px solid var(--border); color: var(--muted); font-size: 10px; font-weight: 700;
+    cursor: help; vertical-align: middle; line-height: 1; text-transform: none;
+  }
+  .help-q:hover { border-color: var(--accent); color: var(--accent); }
+  #floatingTip {
+    position: fixed; z-index: 9999; pointer-events: none; display: none;
+    max-width: 310px; padding: 8px 11px; border-radius: 8px;
+    background: #0b1120; color: #f1f5f9; border: 1px solid #334155;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    font-size: 12px; line-height: 1.55; white-space: pre-line;
+  }
+  [data-theme="light"] #floatingTip { background: #1e293b; color: #f8fafc; }
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 1000; display: none;
+    background: rgba(0,0,0,0.58); align-items: center; justify-content: center; padding: 20px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    max-width: 760px; width: 100%; max-height: 84vh; overflow-y: auto; padding: 18px 22px;
+    box-shadow: 0 18px 48px rgba(0,0,0,0.5);
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .glossary-sec { margin-bottom: 14px; }
+  .glossary-sec h4 { font-size: 12px; color: var(--accent); margin-bottom: 6px; letter-spacing: 0.3px; }
+  .glossary-grid { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 12px; }
+  .glossary-k { font-weight: 600; color: var(--text); }
+  .glossary-v { color: var(--muted); }
+
+  @media (max-width: 1150px) {
+    .kpi-grid, .agent-grid, .two-col, .wf-layout { grid-template-columns: 1fr; }
+    .wf-row { grid-template-columns: 150px 1fr 130px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/favicon.svg" alt="Agent Trace" class="brand-icon" />Agent Trace</div>
+
+  <div class="pill-group" id="agentPills">
+    <button class="pill active" data-agent="all">全部端</button>
+    <button class="pill" data-agent="gemini">Gemini</button>
+    <button class="pill" data-agent="claude">Claude</button>
+    <button class="pill" data-agent="codex">Codex</button>
+  </div>
+
+  <div class="pill-group" id="kindPills">
+    <button class="pill active" data-kind="interactive" id="pillInteractive" data-tip="只统计你自己主动发起的交互式对话，排除后台自动审批、定时巡检和工作台托管任务，避免拉偏等待时长">我的对话</button>
+    <button class="pill" data-kind="all" id="pillAllKind" data-tip="包含你自己的对话与所有后台自动任务">全部</button>
+    <button class="pill" data-kind="auto" id="pillAutoKind" data-tip="仅显示后台自动运行的会话（Codex 自动审批 auto-review、定时巡检 cron、工作台托管执行 workbench）">自动任务</button>
+  </div>
+
+  <select id="daysSelect" title="时间窗口">
+    <option value="1">最近 1 天</option>
+    <option value="7" selected>最近 7 天</option>
+    <option value="30">最近 30 天</option>
+    <option value="0">全部历史</option>
+  </select>
+
+  <select id="repoSelect" title="按项目目录 (Repo) 筛选">
+    <option value="">全部项目 (Repo)</option>
+  </select>
+
+  <input type="text" id="searchInput" placeholder="搜索 ID / Prompt / 模型..." />
+
+  <div class="spacer"></div>
+  <span id="loadedHint" class="mono" style="font-size:11px;color:var(--muted);" data-tip="命中增量缓存的会话数 / 总会话数 · 本次加载耗时"></span>
+  <button class="btn" id="helpBtn" data-tip="查看全部指标的白话说明与提速参考线">? 说明</button>
+  <button class="btn" id="refreshBtn" data-tip="强制重新扫描并刷新最新会话数据">↻</button>
+  <button class="btn" id="themeBtn" data-tip="切换亮色 / 暗色主题">☀/☾</button>
+</header>
+
+<div class="container">
+  <div class="kpi-grid" id="kpiGrid"></div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="efficiency">提效诊断 &amp; 浪费审计</button>
+    <button class="tab" data-tab="overview">项目 (Repo) &amp; 三端对比</button>
+    <button class="tab" data-tab="waterfall">会话 &amp; 耗时瀑布图</button>
+  </div>
+
+  <!-- Tab 1: 提效诊断与浪费审计 -->
+  <section id="tab-efficiency">
+    <div id="actionTipsBox"></div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-title">
+          <span>业务意图耗时拆解 <i class="help-q" data-tip="把 exec / Bash / run_command 等黑盒命令解包还原成具体业务动作（包含触发该动作的那次模型思考耗时），帮你一眼看出时间究竟花在查日志、读代码、改代码还是测试。">?</i></span>
+          <span class="mono" id="roundTripHint"></span>
+        </div>
+        <div id="stageBreakdownBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>「敲回车等多久」体感等待对比 <i class="help-q" data-tip="把 3 分钟以内的日常对话（短轮次）和超过 3 分钟的托管长任务（长轮）拆开统计，避免长任务把日常体感拉歪，方便横向对比不同端和模型的响应快慢。">?</i></span>
+          <span>短交互(&le;3m) vs 长托管(&gt;3m)</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>端</th>
+                <th>模型</th>
+                <th>短/长轮 <i class="help-q" data-tip="左：3 分钟以内的日常交互轮次数；右：超过 3 分钟的托管长任务轮次数。">?</i></th>
+                <th>敲回车P50 <i class="help-q" data-tip="短轮次中位数：有一半日常提问快于这个时间，最接近你盯着屏幕等回复的真实体感。越低越好。">?</i></th>
+                <th>短轮均等 <i class="help-q" data-tip="3 分钟以内日常轮次的平均等待时间。">?</i></th>
+                <th>单次思考 <i class="help-q" data-tip="模型每往返一次平均思考+生成的耗时。思考档位越高（如 high），这个值越大。">?</i></th>
+                <th>均往返 <i class="help-q" data-tip="日常对话里，每发一句话平均需要模型“思考→调工具→再思考”来回几趟。越少越快。">?</i></th>
+                <th>吞吐 <i class="help-q" data-tip="模型平均每秒输出多少 Token（tok/s），越高代表打字/思考吐字越快。">?</i></th>
+              </tr>
+            </thead>
+            <tbody id="feelWaitBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-title">
+          <span>Skill 触发审计 <i class="help-q" data-tip="统计最近窗口内每个 Skill（SKILL.md）被读取了多少次、连带消耗了多少时间。点右侧「看会话」可直接核对是不是误触发了不需要的 Skill。">?</i></span>
+          <span id="skillCountHint"></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Skill 名称</th><th>端</th><th>次数</th><th>会话数</th><th>连带总耗时 <i class="help-q" data-tip="读取该 Skill 时的工具耗时 + 对应那次模型推理耗时。">?</i></th><th>均次</th><th>核对</th></tr>
+            </thead>
+            <tbody id="skillAuditBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>测试 / 合规检查 &amp; 重复读文件浪费 <i class="help-q" data-tip="统计同一会话内重复跑测试/构建/合规检查，以及反复读取同一个文件的多余开销，帮你发现可以合并的检查或应沉淀进 AGENTS.md 的高频文件。">?</i></span>
+          <span id="repeatHint" class="mono"></span>
+        </div>
+        <div style="overflow-x:auto; margin-bottom:12px;">
+          <table>
+            <thead>
+              <tr><th>检查类型</th><th>总次数</th><th>同会话重复 <i class="help-q" data-tip="在同一次会话里超出第 1 次之外的重复执行次数。">?</i></th><th>连带总耗时</th><th>纯执行耗时</th></tr>
+            </thead>
+            <tbody id="checkAuditBody"></tbody>
+          </table>
+        </div>
+        <div class="card-title" style="margin-top:6px;"><span>同会话反复读取最多次的文件 Top 8</span></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>目标文件</th><th>总读次</th><th>多余重复</th><th>估计多耗</th><th>示例</th></tr>
+            </thead>
+            <tbody id="repeatFileBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>最耗时 / 长链串行往返轮次 Top 12 <i class="help-q" data-tip="列出单轮超过 2 分钟或模型往返 >= 15 次的慢轮次。点击任意一行直接打开该会话的瀑布图，看清每一步时间花在哪。">?</i></span>
+        <span>点击任意行直达瀑布图解剖</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>总耗时</th><th>端</th><th>项目</th><th>往返次数 <i class="help-q" data-tip="这一轮内模型“思考→调工具”总共来回了几趟。">?</i></th><th>串行率 <i class="help-q" data-tip="每次只干一件小事（未并行读多文件、未批量合并命令）的调用占比。越高越容易慢。">?</i></th><th>最耗阶段</th><th>LLM / 工具 / 等待</th><th>用户提问</th></tr>
+          </thead>
+          <tbody id="longTurnsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: 项目与三端对比 -->
+  <section id="tab-overview" style="display:none;">
+    <div id="globalInsights"></div>
+    <div class="agent-grid" id="agentCards"></div>
+
+    <div class="card" style="margin-bottom: 14px;">
+      <div class="card-title">
+        <span>按项目目录 (Repo) 耗时对比（点击任意行跳转到该项目会话瀑布图）</span>
+        <span id="repoCountHint"></span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>项目 (Repo)</th>
+              <th>使用端</th>
+              <th>会话 / 轮次</th>
+              <th>总耗时</th>
+              <th>均轮耗时</th>
+              <th>P50 / P95 <i class="help-q" data-tip="P50=一半轮次快于该值（日常体感）；P95=最慢 5% 的长尾轮次耗时。">?</i></th>
+              <th style="min-width:190px;">耗时构成 (L/T/W/A) <i class="help-q" data-tip="L=LLM 模型推理；T=真实工具执行；W=阻塞等待(sleep/wait/提问)；A=权限审批等待；灰=框架与Hook间隙开销。">?</i></th>
+              <th>缓存命中 <i class="help-q" data-tip="Prompt 缓存命中比例。越高越快越省 Token，通常 85%+ 为健康。">?</i></th>
+            </tr>
+          </thead>
+          <tbody id="repoTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-title"><span>Top 慢工具排行（已标明 exec / wait）</span></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>工具</th><th>类 <i class="help-q" data-tip="exec=真实执行命令/读写文件；wait=阻塞等待（sleep、wait、轮询输出、向用户提问）。">?</i></th><th>端</th><th>次数</th><th>错</th><th>总耗时</th><th>均/最慢</th><th>最慢参数</th></tr>
+            </thead>
+            <tbody id="toolTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>模型性能与吞吐对比</span></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>端</th><th>模型</th><th>调用</th><th>总 LLM</th><th>均 LLM</th><th>吞吐</th><th>缓存命中</th></tr>
+            </thead>
+            <tbody id="modelTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: 会话列表与瀑布图 -->
+  <section id="tab-waterfall" style="display:none;">
+    <div class="wf-layout">
+      <div class="card" style="padding:0; overflow:hidden;">
+        <div class="card-title" style="padding:12px 14px; margin:0; border-bottom:1px solid var(--border);">
+          <span>会话列表</span>
+          <span id="sessionCountHint"></span>
+        </div>
+        <div class="session-list" id="sessionList"></div>
+      </div>
+
+      <div class="card" id="waterfallPane">
+        <div class="empty">点击左侧任意会话，查看一句话慢因结论与精确到每一步的耗时瀑布图</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="floatingTip"></div>
+
+<div class="modal-mask" id="helpModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <strong style="font-size:15px;">指标说明速查（鼠标悬停任意 ? 也可随时看解释）</strong>
+      <button class="btn" id="closeHelpBtn">关闭 (Esc)</button>
+    </div>
+
+    <div class="glossary-sec">
+      <h4>一、一段对话的 5 种耗时构成</h4>
+      <div class="glossary-grid">
+        <div class="glossary-k" style="color:var(--llm)">LLM（模型推理）</div>
+        <div class="glossary-v">模型思考（Thinking）和生成回复/工具调用指令的时间。思考档位越高（如 high），单次越慢。</div>
+        <div class="glossary-k" style="color:var(--tool)">工具（真实执行）</div>
+        <div class="glossary-v">实际跑命令、读写文件、搜索、调接口的时间；同时并发多个工具时按墙钟去重，不会重复累加。</div>
+        <div class="glossary-k" style="color:var(--wait)">等待（阻塞等待）</div>
+        <div class="glossary-v">纯干等的时间，包括 <span class="mono">sleep</span>、<span class="mono">wait_agent</span>、轮询长命令输出（<span class="mono">write_stdin</span>）以及等用户回答提问。</div>
+        <div class="glossary-k" style="color:var(--appr)">审批（权限等待）</div>
+        <div class="glossary-v">命令触发权限确认（弹窗或飞书审批）后等待放行的时间（Codex/Claude 装 Hook 后精确记录）。</div>
+        <div class="glossary-k" style="color:var(--other)">开销（框架/Hook）</div>
+        <div class="glossary-v">总时长减去上述 4 项后的剩余间隙，通常来自同步 Hook（如代码索引更新）或客户端调度延迟。</div>
+      </div>
+    </div>
+
+    <div class="glossary-sec">
+      <h4>二、核心指标怎么看</h4>
+      <div class="glossary-grid">
+        <div class="glossary-k">我的对话 / 自动任务</div>
+        <div class="glossary-v">「我的对话」只统计你自己发起的交互；「自动任务」指后台自动审批（auto-review）、定时巡检（cron）和工作台托管执行（workbench）。</div>
+        <div class="glossary-k">P50 / P95</div>
+        <div class="glossary-v">P50 是中位数（一半轮次快于该时间，最贴近日常体感）；P95 是最慢 5% 的长尾耗时，用来抓极端卡顿。</div>
+        <div class="glossary-k">往返次数（次/轮）</div>
+        <div class="glossary-v">你发一句话后，模型“思考→调工具→拿结果再思考”总共来回了几趟。往返越多，等待时间成倍放大。</div>
+        <div class="glossary-k">单工具串行率</div>
+        <div class="glossary-v">每次只干一件小事（未同时读多文件、未合并多条命令）的比例。超过 65% 说明探索效率偏低。</div>
+        <div class="glossary-k">短轮 / 长轮</div>
+        <div class="glossary-v">3 分钟以内的轮次算「短轮」（你在屏幕前等回复）；超过 3 分钟算「长轮」（大任务托管执行）。分开看才能反映日常真实速度。</div>
+        <div class="glossary-k">吞吐（tok/s）</div>
+        <div class="glossary-v">模型平均每秒输出的 Token 数，数值越高生成越快。</div>
+        <div class="glossary-k">缓存命中（Cache）</div>
+        <div class="glossary-v">历史上下文命中 Prompt 缓存的比例。85%+ 属正常；低于 50% 通常是因为隔太久缓存过期或新开会话冷启动。</div>
+      </div>
+    </div>
+
+    <div class="glossary-sec" style="margin-bottom:0;">
+      <h4>三、快速判断“哪里能提速”</h4>
+      <div class="glossary-grid">
+        <div class="glossary-k">单次思考 &gt; 10s</div>
+        <div class="glossary-v">日常小改动/查询可把思考档位从 <span class="mono">high</span> 调到 <span class="mono">medium</span>，或使用 Orchestrator / 快子 Agent。</div>
+        <div class="glossary-k">均往返 &gt; 10 次</div>
+        <div class="glossary-v">探索阶段要求单轮并行读多个文件，大需求拆成「方案 → 编码 → 测试」短轮次。</div>
+        <div class="glossary-k">等待 / 审批占比高</div>
+        <div class="glossary-v">避免在主会话原地 <span class="mono">sleep</span> 等部署，把高频安全只读命令加入放行白名单。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  days: 7,
+  agent: 'all',
+  kind: 'interactive',
+  repo: '',
+  search: '',
+  tab: 'efficiency',
+  data: null,
+  selectedKey: '',
+  selectedReport: null,
+};
+
+const INTENT_COLORS = {
+  explore_read: '#3b82f6',
+  code_edit: '#10b981',
+  test_check: '#f59e0b',
+  wait: '#a855f7',
+  query_env: '#06b6d4',
+  git_ops: '#6366f1',
+  kb_rules: '#ec4899',
+  skill_load: '#f43f5e',
+  delegate: '#8b5cf6',
+  meta: '#94a3b8',
+  final_answer: '#38bdf8',
+  other: '#64748b',
+};
+
+const INTENT_LABELS = {
+  explore_read: '读代码',
+  code_edit: '改代码',
+  test_check: '测试/检查',
+  wait: '阻塞等待',
+  query_env: '查DB/日志',
+  git_ops: 'Git操作',
+  kb_rules: '规则/KB',
+  skill_load: 'Skill',
+  delegate: '子Agent',
+  meta: '计划/状态',
+  final_answer: '最终回复',
+  other: '其他',
+};
+
+function fmtMs(ms) {
+  if (!ms || ms < 0) return '0ms';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`;
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `${m}m${String(remS).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${String(m % 60).padStart(2, '0')}m`;
+}
+function fmtTok(n) {
+  if (!n) return '0';
+  if (n < 1000) return `${n}`;
+  if (n < 1e6) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1e6).toFixed(2)}M`;
+}
+function pct(a, b) { return b > 0 ? (a * 100 / b) : 0; }
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtDate(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (isNaN(d)) return '-';
+  const pad = x => String(x).padStart(2, '0');
+  return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtClock(ms) {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const pad = x => String(x).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function stackBarHTML(llm, tool, wait, appr, other, total) {
+  const pL = pct(llm, total), pT = pct(tool, total), pW = pct(wait, total), pA = pct(appr, total), pO = pct(other, total);
+  return `<div class="stack-bar" title="LLM ${pL.toFixed(1)}% | 工具 ${pT.toFixed(1)}% | 等待 ${pW.toFixed(1)}% | 审批 ${pA.toFixed(1)}% | 其他 ${pO.toFixed(1)}%">
+    <div class="seg-llm" style="width:${pL}%"></div>
+    <div class="seg-tool" style="width:${pT}%"></div>
+    <div class="seg-wait" style="width:${pW}%"></div>
+    <div class="seg-appr" style="width:${pA}%"></div>
+    <div class="seg-other" style="width:${pO}%"></div>
+  </div>`;
+}
+function agentBadge(ag) {
+  return `<span class="badge badge-${esc(ag)}">${esc(ag)}</span>`;
+}
+function kindBadge(kind) {
+  if (!kind || kind === 'interactive') return '';
+  return `<span class="badge badge-auto mono">${esc(kind)}</span>`;
+}
+function insightsHTML(insights) {
+  if (!insights || !insights.length) return '';
+  return `<div class="insights-grid">${insights.map(ins => `
+    <div class="insight-card ${esc(ins.level || 'info')}">
+      <div class="insight-head">
+        <span class="insight-tag">${esc(ins.level || 'info')}</span>
+        <span>${esc(ins.title)}</span>
+      </div>
+      <div class="insight-detail">${esc(ins.detail)}</div>
+    </div>`).join('')}</div>`;
+}
+
+function jumpToSession(agent, sid) {
+  switchTab('waterfall');
+  selectSession(agent, sid);
+}
+
+async function loadOverview(refresh = false) {
+  const params = new URLSearchParams({
+    days: String(state.days),
+    agent: state.agent,
+    kind: state.kind,
+    repo: state.repo,
+    refresh: refresh ? '1' : '0',
+  });
+  const res = await fetch('/api/overview?' + params.toString());
+  state.data = await res.json();
+  const cs = state.data.cacheStats || {};
+  const totalFiles = (cs.hits || 0) + (cs.misses || 0);
+  const hintEl = document.getElementById('loadedHint');
+  hintEl.textContent = `${cs.hits || 0}/${totalFiles} · ${cs.loadMs || 0}ms`;
+  hintEl.setAttribute('data-tip', `缓存命中 ${cs.hits || 0}/${totalFiles} · 加载 ${cs.loadMs || 0}ms · 更新于 ${fmtClock(Date.parse(state.data.loadedAt))}`);
+  renderKindCounts();
+  renderRepoOptions();
+  renderAll();
+}
+
+function renderKindCounts() {
+  const kc = (state.data && state.data.summary && state.data.summary.kindCounts) || {};
+  const human = kc['interactive'] || 0;
+  const auto = (kc['auto-review'] || 0) + (kc['workbench'] || 0) + (kc['cron'] || 0);
+  document.getElementById('pillInteractive').textContent = `我的对话 (${human})`;
+  document.getElementById('pillAllKind').textContent = `全部 (${human + auto})`;
+  document.getElementById('pillAutoKind').textContent = `自动任务 (${auto})`;
+}
+
+function renderRepoOptions() {
+  const sel = document.getElementById('repoSelect');
+  const cur = state.repo;
+  const repos = state.data.allRepos || [];
+  sel.innerHTML = `<option value="">全部项目 (${repos.length})</option>` +
+    repos.map(r => `<option value="${esc(r)}" ${r === cur ? 'selected' : ''}>${esc(r)}</option>`).join('');
+}
+
+function renderAll() {
+  const s = state.data.summary;
+  renderKPI(s);
+  renderEfficiency(s.efficiency || {});
+  document.getElementById('globalInsights').innerHTML = insightsHTML(s.insights || []);
+  renderAgents(s.agents || []);
+  renderRepos(s.repos || []);
+  renderTools(s.topTools || []);
+  renderModels(s.models || []);
+  renderSessionList();
+}
+
+function renderKPI(s) {
+  const total = s.totalDurationMs || 0;
+  const rt = (s.efficiency && s.efficiency.roundTrips) || {};
+  document.getElementById('kpiGrid').innerHTML = `
+    <div class="card">
+      <div class="card-title"><span>总耗时分布 <i class="help-q" data-tip="所有对话轮次累加的总时长，按 5 段拆开：\n• LLM：模型思考与生成\n• 工具：真实跑命令/读写文件（并发已去重）\n• 等待：sleep / wait / 轮询输出 / 向你提问\n• 审批：等待你点同意或飞书审批\n• 开销：Hook、客户端调度等间隙">?</i></span><span class="mono">${s.sessionCount} 会话 / ${s.turnCount} 轮</span></div>
+      <div class="kpi-val mono">${fmtMs(total)}</div>
+      ${stackBarHTML(s.llmDurationMs, s.toolWallMs, s.waitMs, s.approvalMs, s.overheadMs, total)}
+      <div class="legend">
+        <span data-tip="模型思考与输出文本的总耗时"><i class="dot seg-llm"></i>LLM ${pct(s.llmDurationMs, total).toFixed(0)}%</span>
+        <span data-tip="真实执行命令/读写/搜索的墙钟耗时（并行工具只算一次）"><i class="dot seg-tool"></i>工具 ${pct(s.toolWallMs, total).toFixed(0)}%</span>
+        <span data-tip="阻塞等待：sleep、wait_agent、轮询长命令、向你提问"><i class="dot seg-wait"></i>等待 ${pct(s.waitMs, total).toFixed(0)}%</span>
+        <span data-tip="权限审批等待（人工弹窗或飞书审批）"><i class="dot seg-appr"></i>审批 ${pct(s.approvalMs, total).toFixed(0)}%</span>
+        <span data-tip="非模型、非工具的间隙开销（同步 Hook、客户端调度等）"><i class="dot seg-other"></i>开销 ${pct(s.overheadMs, total).toFixed(0)}%</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span>单轮等待时长 <i class="help-q" data-tip="从你发出一条消息到 Agent 完整回复结束的耗时。\n• P50：一半的轮次快于该时长，最接近日常体感\n• P95：最慢 5% 的长尾轮次耗时\n• 最慢：窗口内耗时最长的单轮">?</i></span><span>Turn Latency</span></div>
+      <div class="kpi-val mono">${fmtMs(s.turnP50Ms)} <span style="font-size:13px;color:var(--muted);font-weight:500;">P50</span></div>
+      <div class="kpi-sub mono">P95: ${fmtMs(s.turnP95Ms)} &nbsp;|&nbsp; 最慢: ${fmtMs(s.turnMaxMs)}</div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span>往返串行度 <i class="help-q" data-tip="每轮对话里“模型思考→调工具→再思考”来回跑的趟数。\n• 次/轮：越低越快（建议 <8 次）\n• 单工具串行率：每次只干一件小事、没批量并行的比例（>65% 偏高）\n• >20次长链：单轮往返超 20 次的超长轮次数量">?</i></span><span>Round-Trips</span></div>
+      <div class="kpi-val mono">${(rt.avgPerTurn || 0).toFixed(1)} <span style="font-size:13px;color:var(--muted);font-weight:500;">次/轮</span></div>
+      <div class="kpi-sub mono">单工具串行率: <span style="color:${(rt.singleToolRate||0)>65?'var(--appr)':'var(--tool)'}">${(rt.singleToolRate||0).toFixed(1)}%</span> &nbsp;|&nbsp; &gt;20次长链: ${rt.longTurns20Plus || 0}轮</div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span>缓存命中 &amp; 阻塞等待 <i class="help-q" data-tip="• Cache 命中率：输入上下文命中 Prompt 缓存的比例（85%+ 正常；<50% 说明隔太久过期或重开会话，首字会变慢）\n• 阻塞等待：sleep / wait 等纯干等时间\n• 审批：等待权限放行的时间">?</i></span><span>Waste Signal</span></div>
+      <div class="kpi-val mono">${(s.cacheHitRate || 0).toFixed(1)}% <span style="font-size:13px;color:var(--muted);font-weight:500;">Cache</span></div>
+      <div class="kpi-sub mono">阻塞等待: <span style="color:var(--wait)">${fmtMs(s.waitMs)}</span> &nbsp;|&nbsp; 审批: <span style="color:var(--appr)">${fmtMs(s.approvalMs)}</span></div>
+    </div>
+  `;
+}
+
+function renderEfficiency(ef) {
+  // 1. Action Tips
+  const tips = ef.actionTips || [];
+  document.getElementById('actionTipsBox').innerHTML = tips.length ? `
+    <div class="tips-grid">${tips.map(t => `
+      <div class="tip-card ${esc(t.priority)}">
+        <div class="tip-top">
+          <div><span class="tip-prio">${esc(t.priority)}</span> <strong style="margin-left:6px;">${esc(t.title)}</strong></div>
+          <span class="tip-save mono">${esc(t.estSaveText)}</span>
+        </div>
+        <div class="tip-evidence">依据：${esc(t.evidence)}</div>
+        <div class="tip-action">建议：${esc(t.action)}</div>
+      </div>`).join('')}</div>` : '';
+
+  // 2. Stage Breakdown
+  const rt = ef.roundTrips || {};
+  document.getElementById('roundTripHint').textContent =
+    `共 ${rt.totalInvocations || 0} 次往返 · 最高单轮 ${rt.maxInTurn || 0} 次`;
+  const stages = ef.stageBreakdown || [];
+  const stBox = document.getElementById('stageBreakdownBox');
+  if (!stages.length) {
+    stBox.innerHTML = `<div class="empty">暂无业务阶段数据</div>`;
+  } else {
+    stBox.innerHTML = stages.map(st => {
+      const color = INTENT_COLORS[st.intent] || '#64748b';
+      return `<div class="stage-row">
+        <div style="font-weight:600;">${esc(st.label)}</div>
+        <div class="stage-track" title="LLM ${fmtMs(st.llmMs)} + 工具 ${fmtMs(st.toolMs)} (${st.invocations}次往返)">
+          <div class="stage-fill" style="width:${Math.max(st.sharePct, 0.8)}%;background:${color};"></div>
+        </div>
+        <div class="mono" style="text-align:right;"><strong>${fmtMs(st.totalMs)}</strong> <span style="color:var(--muted);">(${st.sharePct.toFixed(1)}%)</span></div>
+      </div>`;
+    }).join('');
+  }
+
+  // 3. Feel Wait
+  const fw = ef.feelWait || [];
+  document.getElementById('feelWaitBody').innerHTML = fw.length ? fw.map(m => `
+    <tr>
+      <td>${agentBadge(m.agent)}</td>
+      <td class="mono">${esc(m.model)}</td>
+      <td class="mono">${m.shortTurns} <span style="color:var(--muted);">/ ${m.longTurns}长</span></td>
+      <td class="mono" style="font-weight:700;color:${m.shortP50Ms>45000?'var(--appr)':'var(--tool)'}">${fmtMs(m.shortP50Ms)}</td>
+      <td class="mono">${fmtMs(m.shortAvgMs)}</td>
+      <td class="mono">${fmtMs(m.avgInvMs)}</td>
+      <td class="mono">${(m.avgRoundTrips||0).toFixed(1)}</td>
+      <td class="mono">${(m.tokensPerSec||0).toFixed(0)} tok/s</td>
+    </tr>`).join('') : `<tr><td colspan="8" class="empty">暂无模型对比数据</td></tr>`;
+
+  // 4. Skill Audit
+  const skills = ef.skillAudit || [];
+  document.getElementById('skillCountHint').textContent = `共触发 ${skills.length} 种 Skill`;
+  document.getElementById('skillAuditBody').innerHTML = skills.length ? skills.map(sk => `
+    <tr>
+      <td><span class="badge badge-skill mono">${esc(sk.name)}</span></td>
+      <td>${esc(sk.agents)}</td>
+      <td class="mono">${sk.calls}</td>
+      <td class="mono">${sk.sessions}</td>
+      <td class="mono" style="font-weight:600;">${fmtMs(sk.totalMs)}</td>
+      <td class="mono">${fmtMs(sk.avgMs)}</td>
+      <td>${sk.sampleSession ? `<button class="link-btn mono" onclick="jumpToSession('${esc(sk.sampleAgent)}','${esc(sk.sampleSession)}')">看会话</button>` : '-'}</td>
+    </tr>`).join('') : `<tr><td colspan="7" class="empty">当前窗口未检测到 Skill 触发</td></tr>`;
+
+  // 5. Check Audit & Repeated Reads
+  const checks = ef.checkAudit || [];
+  document.getElementById('repeatHint').textContent =
+    `同会话重复读文件 ${ef.totalExtraReads || 0} 次 (~${fmtMs(ef.extraReadMs || 0)})`;
+  document.getElementById('checkAuditBody').innerHTML = checks.length ? checks.map(c => `
+    <tr>
+      <td style="font-weight:600;">${esc(c.label)}</td>
+      <td class="mono">${c.calls}</td>
+      <td class="mono" style="color:${c.extraCalls>10?'var(--appr)':'var(--muted)'}">${c.extraCalls}</td>
+      <td class="mono" style="font-weight:600;">${fmtMs(c.totalMs)}</td>
+      <td class="mono">${fmtMs(c.toolMs)}</td>
+    </tr>`).join('') : `<tr><td colspan="5" class="empty">无测试/合规/Git检查记录</td></tr>`;
+
+  const rfiles = ef.topRepeatedFiles || [];
+  document.getElementById('repeatFileBody').innerHTML = rfiles.length ? rfiles.slice(0, 8).map(rf => `
+    <tr>
+      <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(rf.target)}">${esc(rf.target)}</td>
+      <td class="mono">${rf.count}</td>
+      <td class="mono" style="color:var(--appr);">+${rf.extraCount}</td>
+      <td class="mono">${fmtMs(rf.extraMs)}</td>
+      <td>${rf.sampleSession ? `<button class="link-btn mono" onclick="jumpToSession('${esc(rf.sampleAgent)}','${esc(rf.sampleSession)}')">看会话</button>` : '-'}</td>
+    </tr>`).join('') : `<tr><td colspan="5" class="empty">暂无明显重复读文件浪费</td></tr>`;
+
+  // 6. Long Turns
+  const lt = ef.longTurns || [];
+  document.getElementById('longTurnsBody').innerHTML = lt.length ? lt.map(row => `
+    <tr class="clickable" onclick="jumpToSession('${esc(row.agent)}','${esc(row.sessionId)}')">
+      <td class="mono" style="font-weight:700;color:var(--appr);">${fmtMs(row.totalMs)}</td>
+      <td>${agentBadge(row.agent)}</td>
+      <td><span class="badge badge-repo mono">${esc(row.repo)}</span></td>
+      <td class="mono" style="font-weight:600;">${row.invocations} 次</td>
+      <td class="mono">${(row.singleToolRate||0).toFixed(0)}%</td>
+      <td>${esc(row.topStage)}</td>
+      <td class="mono" style="color:var(--muted);">${fmtMs(row.llmMs)} / ${fmtMs(row.toolMs)} / ${fmtMs(row.waitMs)}</td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(row.promptPreview)}">T${row.turnIndex}: ${esc(row.promptPreview || '(无摘要)')}</td>
+    </tr>`).join('') : `<tr><td colspan="8" class="empty">当前窗口没有超过 2 分钟或 15 次往返的长轮次</td></tr>`;
+}
+
+function renderAgents(agents) {
+  const el = document.getElementById('agentCards');
+  if (!agents.length) {
+    el.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="empty">当前筛选条件下暂无对话数据</div></div>`;
+    return;
+  }
+  el.innerHTML = agents.map(a => `
+    <div class="card">
+      <div class="card-title">
+        <span>${agentBadge(a.agent)}</span>
+        <span class="mono">${a.sessionCount} 会话 / ${a.turnCount} 轮</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;">
+        <div class="kpi-val mono" style="font-size:20px;">${fmtMs(a.totalDurationMs)}</div>
+        <div class="mono" style="font-size:12px;color:var(--muted);">P50 ${fmtMs(a.turnP50Ms)} / P95 ${fmtMs(a.turnP95Ms)}</div>
+      </div>
+      ${stackBarHTML(a.llmDurationMs, a.toolWallMs, a.waitMs, a.approvalMs, a.overheadMs, a.totalDurationMs)}
+      <div class="legend">
+        <span>LLM ${pct(a.llmDurationMs, a.totalDurationMs).toFixed(0)}%</span>
+        <span>工具 ${pct(a.toolWallMs, a.totalDurationMs).toFixed(0)}%</span>
+        <span>等待 ${pct(a.waitMs, a.totalDurationMs).toFixed(0)}%</span>
+        <span>缓存 ${(a.cacheHitRate || 0).toFixed(0)}%</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderRepos(repos) {
+  document.getElementById('repoCountHint').textContent = `共 ${repos.length} 个项目`;
+  const body = document.getElementById('repoTableBody');
+  if (!repos.length) {
+    body.innerHTML = `<tr><td colspan="8" class="empty">暂无项目数据</td></tr>`;
+    return;
+  }
+  body.innerHTML = repos.map(r => `
+    <tr class="clickable ${state.repo === r.repo ? 'selected' : ''}" data-repo="${esc(r.repo)}">
+      <td><span class="badge badge-repo mono">${esc(r.repo)}</span></td>
+      <td>${(r.agents || []).map(agentBadge).join(' ')}</td>
+      <td class="mono">${r.sessionCount} / ${r.turnCount}</td>
+      <td class="mono" style="font-weight:600;">${fmtMs(r.totalDurationMs)}</td>
+      <td class="mono">${fmtMs(r.avgTurnMs)}</td>
+      <td class="mono">${fmtMs(r.turnP50Ms)} / ${fmtMs(r.turnP95Ms)}</td>
+      <td>
+        ${stackBarHTML(r.llmDurationMs, r.toolWallMs, r.waitMs, r.approvalMs, r.overheadMs, r.totalDurationMs)}
+        <div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px;">
+          L:${pct(r.llmDurationMs,r.totalDurationMs).toFixed(0)}% T:${pct(r.toolWallMs,r.totalDurationMs).toFixed(0)}% W:${pct(r.waitMs,r.totalDurationMs).toFixed(0)}% A:${pct(r.approvalMs,r.totalDurationMs).toFixed(0)}%
+        </div>
+      </td>
+      <td class="mono">${(r.cacheHitRate || 0).toFixed(1)}%</td>
+    </tr>
+  `).join('');
+
+  body.querySelectorAll('tr[data-repo]').forEach(tr => {
+    tr.addEventListener('click', () => {
+      const repo = tr.getAttribute('data-repo');
+      state.repo = (state.repo === repo) ? '' : repo;
+      switchTab('waterfall');
+      loadOverview(false);
+    });
+  });
+}
+
+function renderTools(tools) {
+  const body = document.getElementById('toolTableBody');
+  if (!tools.length) {
+    body.innerHTML = `<tr><td colspan="8" class="empty">暂无工具记录</td></tr>`;
+    return;
+  }
+  body.innerHTML = tools.slice(0, 15).map(t => {
+    const cat = t.category || 'exec';
+    return `<tr>
+      <td class="mono" style="font-weight:600;">${esc(t.name)}</td>
+      <td><span class="badge badge-${esc(cat)} mono">${esc(cat)}</span></td>
+      <td>${esc(t.agents)}</td>
+      <td class="mono">${t.count}</td>
+      <td class="mono" style="color:${t.errorCount ? 'var(--err)' : 'var(--muted)'}">${t.errorCount}</td>
+      <td class="mono" style="font-weight:600;">${fmtMs(t.totalMs)}</td>
+      <td class="mono">${fmtMs(t.avgMs)} / ${fmtMs(t.maxMs)}</td>
+      <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);" title="${esc(t.slowestArg)}">${esc(t.slowestArg || '-')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderModels(models) {
+  const body = document.getElementById('modelTableBody');
+  if (!models.length) {
+    body.innerHTML = `<tr><td colspan="7" class="empty">暂无模型记录</td></tr>`;
+    return;
+  }
+  body.innerHTML = models.map(m => `
+    <tr>
+      <td>${agentBadge(m.agent)}</td>
+      <td class="mono">${esc(m.model)}</td>
+      <td class="mono">${m.invocations}</td>
+      <td class="mono" style="font-weight:600;">${fmtMs(m.totalLlmMs)}</td>
+      <td class="mono">${fmtMs(m.avgLlmMs)}</td>
+      <td class="mono">${(m.avgTokensPerSec || 0).toFixed(1)} tok/s</td>
+      <td class="mono">${(m.cacheHitRate || 0).toFixed(1)}%</td>
+    </tr>
+  `).join('');
+}
+
+function getFilteredSessions() {
+  const list = (state.data && state.data.sessions) || [];
+  const q = state.search.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter(s =>
+    (s.sessionId || '').toLowerCase().includes(q) ||
+    (s.repo || '').toLowerCase().includes(q) ||
+    (s.model || '').toLowerCase().includes(q) ||
+    (s.firstPrompt || '').toLowerCase().includes(q)
+  );
+}
+
+function renderSessionList() {
+  const list = getFilteredSessions();
+  document.getElementById('sessionCountHint').textContent = `${list.length} 条`;
+  const el = document.getElementById('sessionList');
+  if (!list.length) {
+    el.innerHTML = `<div class="empty">无匹配会话</div>`;
+    return;
+  }
+  el.innerHTML = list.map(s => {
+    const key = `${s.agent}:${s.sessionId}`;
+    const active = key === state.selectedKey ? 'active' : '';
+    const other = Math.max(0, s.totalDurationMs - s.llmDurationMs - s.toolWallMs - (s.waitMs || 0) - s.approvalMs);
+    return `<div class="session-item ${active}" data-agent="${esc(s.agent)}" data-id="${esc(s.sessionId)}">
+      <div class="session-top">
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+          ${agentBadge(s.agent)} <span class="badge badge-repo mono">${esc(s.repo)}</span> ${kindBadge(s.kind)}
+        </div>
+        <span class="mono" style="font-weight:700;">${fmtMs(s.totalDurationMs)}</span>
+      </div>
+      <div class="session-prompt" title="${esc(s.firstPrompt)}">${esc(s.firstPrompt || '(无提问摘要)')}</div>
+      ${stackBarHTML(s.llmDurationMs, s.toolWallMs, s.waitMs || 0, s.approvalMs, other, s.totalDurationMs)}
+      <div class="session-meta mono" style="margin-top:4px;">
+        <span>${fmtDate(s.startedAt)} · ${s.turnCount}轮/${s.totalInvocations || 0}往返</span>
+        <span>${esc(s.sessionId.slice(0, 8))} · cache ${(s.cacheHitRate||0).toFixed(0)}%</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  el.querySelectorAll('.session-item').forEach(node => {
+    node.addEventListener('click', () => {
+      selectSession(node.getAttribute('data-agent'), node.getAttribute('data-id'));
+    });
+  });
+
+  if (state.tab === 'waterfall' && !state.selectedKey && list.length > 0) {
+    selectSession(list[0].agent, list[0].sessionId);
+  }
+}
+
+async function selectSession(agent, id) {
+  state.selectedKey = `${agent}:${id}`;
+  renderSessionList();
+  const pane = document.getElementById('waterfallPane');
+  pane.innerHTML = `<div class="empty">正在加载会话瀑布图与慢因诊断...</div>`;
+  const res = await fetch(`/api/session?agent=${encodeURIComponent(agent)}&id=${encodeURIComponent(id)}`);
+  if (!res.ok) {
+    pane.innerHTML = `<div class="empty">加载失败</div>`;
+    return;
+  }
+  state.selectedReport = await res.json();
+  renderWaterfall(state.selectedReport);
+}
+
+function renderWaterfall(r) {
+  const pane = document.getElementById('waterfallPane');
+  const total = r.totalDurationMs || 0;
+
+  const stageSummaryHTML = (r.stageBreakdown || []).length ? `
+    <div style="margin-bottom:12px;">
+      <div class="card-title"><span>本会话业务意图占比</span><span class="mono">往返 ${r.roundTrips?.totalInvocations||0} 次 · 串行率 ${(r.roundTrips?.singleToolRate||0).toFixed(0)}%</span></div>
+      ${(r.stageBreakdown || []).slice(0, 6).map(st => `
+        <div class="stage-row" style="margin-bottom:5px;">
+          <div>${esc(st.label)}</div>
+          <div class="stage-track"><div class="stage-fill" style="width:${Math.max(st.sharePct,1)}%;background:${INTENT_COLORS[st.intent]||'#64748b'};"></div></div>
+          <div class="mono" style="text-align:right;">${fmtMs(st.totalMs)} (${st.sharePct.toFixed(0)}%)</div>
+        </div>`).join('')}
+    </div>` : '';
+
+  const skillTags = (r.skillHits || []).map(sk => `<span class="badge badge-skill mono">Skill: ${esc(sk.name)} (${sk.count}次/${fmtMs(sk.totalMs)})</span>`).join(' ');
+
+  const turnsHTML = (r.turns || []).map(t => {
+    const tStart = t.startMs || 0;
+    const spanTotal = Math.max(t.totalDurationMs || 1, 1);
+
+    const rows = [];
+    (t.invocations || []).forEach(inv => {
+      const lLeft = tStart > 0 && inv.startMs >= tStart ? pct(inv.startMs - tStart, spanTotal) : 0;
+      const lWidth = Math.max(pct(inv.llmDurationMs, spanTotal), inv.llmDurationMs > 0 ? 0.6 : 0);
+      const denom = (inv.inputTokens || 0) + (inv.cacheReadTokens || 0) + (inv.cacheWriteTokens || 0);
+      const hit = denom > 0 ? (inv.cacheReadTokens * 100 / denom).toFixed(0) + '%' : '-';
+      const tps = (inv.llmDurationMs > 0 && inv.outputTokens > 0)
+        ? `${(inv.outputTokens / (inv.llmDurationMs / 1000)).toFixed(0)} tok/s` : '';
+      const tokText = (denom + (inv.outputTokens || 0)) > 0
+        ? `in ${fmtTok(inv.inputTokens)} · cache ${hit} · out ${fmtTok(inv.outputTokens)} ${tps}` : (inv.model || '');
+      const iLabel = INTENT_LABELS[inv.primaryIntent] || '';
+
+      rows.push(`<div class="wf-row">
+        <div class="wf-label mono" style="color:var(--llm);font-weight:600;">#${inv.index+1} LLM ${iLabel ? `<span style="color:var(--muted);font-weight:400;">[${esc(iLabel)}]</span>` : ''}</div>
+        <div class="wf-track" title="${esc(tokText)}">
+          <div class="wf-bar llm" style="left:${Math.min(lLeft,99)}%;width:${Math.min(lWidth, 100 - Math.min(lLeft,99))}%"></div>
+        </div>
+        <div class="wf-meta mono">${fmtMs(inv.llmDurationMs)} &nbsp; ${esc(hit !== '-' ? 'C:' + hit : '')}</div>
+      </div>`);
+
+      if (tokText) {
+        rows.push(`<div style="font-size:11px;color:var(--muted);padding:0 0 4px 12px;" class="mono">${esc(tokText)}</div>`);
+      }
+
+      (inv.tools || []).forEach(tool => {
+        const sLeft = tStart > 0 && tool.startMs >= tStart ? pct(tool.startMs - tStart, spanTotal) : 0;
+        const sWidth = Math.max(pct(tool.durationMs, spanTotal), tool.durationMs > 0 ? 0.6 : 0.3);
+        const cls = tool.error ? 'err' : (tool.hadApproval ? 'appr' : (tool.category === 'wait' ? 'wait' : 'tool'));
+        const intentTag = tool.skillName ? `Skill:${tool.skillName}` : (INTENT_LABELS[tool.intent] || '');
+        rows.push(`<div class="wf-row">
+          <div class="wf-label mono" title="${esc(tool.name + ' ' + (tool.argSummary||''))}">
+            &nbsp;&nbsp;↳ ${esc(tool.name)}<span class="arg-preview">${esc(tool.argSummary || '')}</span>
+          </div>
+          <div class="wf-track" title="${esc(tool.name + ': ' + fmtMs(tool.durationMs) + ' ' + (tool.argSummary||''))}">
+            <div class="wf-bar ${cls}" style="left:${Math.min(sLeft,99)}%;width:${Math.min(sWidth, 100 - Math.min(sLeft,99))}%"></div>
+          </div>
+          <div class="wf-meta mono">${fmtMs(tool.durationMs)} ${intentTag ? `<span style="color:${INTENT_COLORS[tool.intent]||'var(--muted)'}">[${esc(intentTag)}]</span>` : ''}</div>
+        </div>`);
+      });
+    });
+
+    return `<div class="turn-card">
+      <div class="turn-head">
+        <div>
+          <strong class="mono">[Turn ${t.index}]</strong>
+          <span class="mono" style="color:var(--muted);margin:0 8px;">${fmtClock(t.startMs)} → ${fmtClock(t.endMs)} · ${(t.invocations||[]).length}往返</span>
+          <span>${esc(t.promptPreview || '(无提问内容)')}</span>
+        </div>
+        <div class="mono" style="font-weight:700;">
+          ${fmtMs(t.totalDurationMs)}
+          <span style="font-weight:400;color:var(--muted);font-size:11px;">
+            (LLM ${fmtMs(t.llmDurationMs)} / 工具 ${fmtMs(t.toolWallMs)}${t.waitMs ? ' / 等待 ' + fmtMs(t.waitMs) : ''}${t.approvalMs ? ' / 审批 ' + fmtMs(t.approvalMs) : ''})
+          </span>
+        </div>
+      </div>
+      ${rows.join('') || '<div class="muted">无步骤记录</div>'}
+    </div>`;
+  }).join('');
+
+  pane.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${agentBadge(r.agent)}
+          <span class="badge badge-repo mono">${esc(r.repo)}</span>
+          ${kindBadge(r.kind)}
+          <span class="badge badge-src mono">${esc(r.dataSource)}</span>
+          <span class="mono" style="color:var(--muted);font-size:12px;">${esc(r.model || '-')}</span>
+          ${skillTags}
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--muted);margin-top:5px;">
+          ID: ${esc(r.sessionId)} &nbsp;|&nbsp; 开始: ${fmtDate(r.startedAt)} &nbsp;|&nbsp; 目录: ${esc(r.cwd || '-')}
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <div class="kpi-val mono" style="font-size:22px;">${fmtMs(total)}</div>
+        <div class="mono" style="font-size:11px;color:var(--muted);">
+          in ${fmtTok(r.totalInputTokens)} · cache ${fmtTok(r.totalCacheReadTokens)} (${(r.cacheHitRate||0).toFixed(1)}%) · out ${fmtTok(r.totalOutputTokens)}
+        </div>
+      </div>
+    </div>
+
+    ${r.verdict ? `<div class="verdict-box"><strong>慢因结论</strong>${esc(r.verdict)}</div>` : ''}
+
+    ${stackBarHTML(r.llmDurationMs, r.toolWallMs, r.waitMs || 0, r.approvalMs, r.overheadMs, total)}
+    <div class="legend" style="margin-bottom:14px;">
+      <span><i class="dot seg-llm"></i>LLM ${fmtMs(r.llmDurationMs)} (${pct(r.llmDurationMs,total).toFixed(1)}%)</span>
+      <span><i class="dot seg-tool"></i>真实工具 ${fmtMs(r.toolWallMs)} (${pct(r.toolWallMs,total).toFixed(1)}%)</span>
+      <span><i class="dot seg-wait"></i>阻塞等待 ${fmtMs(r.waitMs||0)} (${pct(r.waitMs||0,total).toFixed(1)}%)</span>
+      <span><i class="dot seg-appr"></i>审批等待 ${fmtMs(r.approvalMs)} (${pct(r.approvalMs,total).toFixed(1)}%)</span>
+      <span><i class="dot seg-other"></i>开销 ${fmtMs(r.overheadMs)} (${pct(r.overheadMs,total).toFixed(1)}%)</span>
+    </div>
+
+    ${insightsHTML(r.insights || [])}
+    ${stageSummaryHTML}
+    ${turnsHTML || '<div class="empty">该会话暂无轮次明细</div>'}
+  `;
+}
+
+function switchTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.getElementById('tab-efficiency').style.display = name === 'efficiency' ? '' : 'none';
+  document.getElementById('tab-overview').style.display = name === 'overview' ? '' : 'none';
+  document.getElementById('tab-waterfall').style.display = name === 'waterfall' ? '' : 'none';
+  if (name === 'waterfall') renderSessionList();
+}
+
+document.querySelectorAll('#agentPills .pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#agentPills .pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.agent = btn.dataset.agent;
+    state.selectedKey = '';
+    loadOverview(false);
+  });
+});
+document.querySelectorAll('#kindPills .pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#kindPills .pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.kind = btn.dataset.kind;
+    state.selectedKey = '';
+    loadOverview(false);
+  });
+});
+document.getElementById('daysSelect').addEventListener('change', e => {
+  state.days = Number(e.target.value);
+  state.selectedKey = '';
+  loadOverview(false);
+});
+document.getElementById('repoSelect').addEventListener('change', e => {
+  state.repo = e.target.value;
+  state.selectedKey = '';
+  loadOverview(false);
+});
+document.getElementById('searchInput').addEventListener('input', e => {
+  state.search = e.target.value;
+  renderSessionList();
+});
+document.getElementById('refreshBtn').addEventListener('click', () => loadOverview(true));
+document.getElementById('themeBtn').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  document.documentElement.setAttribute('data-theme', cur === 'light' ? 'dark' : 'light');
+});
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+loadOverview(false);
+
+// 全局即时悬浮说明（支持所有静态与动态渲染的 [data-tip] 元素，不会被表格滚动容器裁剪）
+const floatTip = document.getElementById('floatingTip');
+let activeTipTarget = null;
+function positionTip(el) {
+  const rect = el.getBoundingClientRect();
+  floatTip.style.display = 'block';
+  const tw = floatTip.offsetWidth, th = floatTip.offsetHeight;
+  let top = rect.top - th - 8;
+  if (top < 8) top = rect.bottom + 8;
+  let left = rect.left + rect.width / 2 - tw / 2;
+  left = Math.max(10, Math.min(left, window.innerWidth - tw - 10));
+  floatTip.style.top = top + 'px';
+  floatTip.style.left = left + 'px';
+}
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest('[data-tip]');
+  if (!el || !floatTip) return;
+  activeTipTarget = el;
+  floatTip.textContent = (el.getAttribute('data-tip') || '').replace(/\\n/g, '\n');
+  positionTip(el);
+});
+document.addEventListener('mouseout', e => {
+  if (activeTipTarget && !activeTipTarget.contains(e.relatedTarget)) {
+    activeTipTarget = null;
+    if (floatTip) floatTip.style.display = 'none';
+  }
+});
+
+// 指标说明速查弹窗
+const helpModal = document.getElementById('helpModal');
+if (helpModal) {
+  document.getElementById('helpBtn').addEventListener('click', () => helpModal.classList.add('open'));
+  document.getElementById('closeHelpBtn').addEventListener('click', () => helpModal.classList.remove('open'));
+  helpModal.addEventListener('click', e => { if (e.target === helpModal) helpModal.classList.remove('open'); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') helpModal.classList.remove('open'); });
+}
+</script>
+</body>
+</html>

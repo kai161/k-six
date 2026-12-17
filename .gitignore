@@ -1,0 +1,6 @@
+/agent-trace
+.DS_Store
+.env
+.agent-trace/
+*.test
+coverage.out
